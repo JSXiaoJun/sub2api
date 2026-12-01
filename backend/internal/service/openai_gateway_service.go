@@ -237,6 +237,17 @@ type OpenAIUsage struct {
 	cacheCreationInputTokensPresent bool
 }
 
+// IsZero 报告是否完全没有可计费的 token 明细。用于在流式截断时判断
+// "上游连第一份 usage 都没发出来"，从而避免为零用量的截断写一条计费记录。
+func (u OpenAIUsage) IsZero() bool {
+	return u.InputTokens == 0 &&
+		u.OutputTokens == 0 &&
+		u.CacheReadInputTokens == 0 &&
+		u.CacheCreationInputTokens == 0 &&
+		u.ImageInputTokens == 0 &&
+		u.ImageOutputTokens == 0
+}
+
 // OpenAIForwardResult represents the result of forwarding
 type OpenAIForwardResult struct {
 	RequestID  string

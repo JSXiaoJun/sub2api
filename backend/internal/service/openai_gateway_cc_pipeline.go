@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -286,6 +287,10 @@ type ccStreamScanState struct {
 	FirstTokenMs *int
 	// SawDone 表示上游发出了 [DONE] 哨兵。
 	SawDone bool
+	// SawFinishReason 表示上游已发出非空的 finish_reason：生成确实收尾了，
+	// 只是没有补发 usage / [DONE] 哨兵（部分 OpenAI 兼容上游如此）。配合
+	// Err == nil 可判定为"正常结束但缺哨兵"，handler 仍应结算已观察的 usage。
+	SawFinishReason bool
 	// Err 为 scanner 读错误（客户端 context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
 	// 把上游截断伪装成正常收尾。
@@ -331,6 +336,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if u := extractCCStreamUsage(payload); u != nil {
 			st.Usage = *u
 		}
+		if !st.SawFinishReason && ccChunkHasFinishReason(payload) {
+			st.SawFinishReason = true
+		}
 
 		var chunk apicompat.ChatCompletionsChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
@@ -357,6 +365,18 @@ func (s *OpenAIGatewayService) scanCCStream(
 		st.Err = err
 	}
 	return st
+}
+
+// ccChunkHasFinishReason 判断一个 CC 流式 chunk 是否带有非空 finish_reason。
+// 上游发出 finish_reason 即代表生成已经收尾；此后即使没有 usage chunk 和
+// [DONE] 哨兵，也不应当作"上游中途截断"处理。
+func ccChunkHasFinishReason(payload string) bool {
+	for _, choice := range gjson.Get(payload, "choices").Array() {
+		if strings.TrimSpace(choice.Get("finish_reason").String()) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // logCCStreamMissingDoneSentinel 记录"上游未发 [DONE] 哨兵即结束"的 debug 日志。

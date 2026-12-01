@@ -38,6 +38,15 @@ func chatObservationResponse(t *testing.T, stream bool, model string, conflict, 
 		payload["choices"] = []any{map[string]any{
 			"index": 0, "delta": map[string]string{"role": "assistant", "content": "observed response"}, "finish_reason": nil,
 		}}
+		// 断流场景额外补一个 finish_reason 收尾包：客户端已经拿到完整回答再看
+		// 到上游收尾，属于"上游已完成、只是读不到尾包"，必须结算 usage。
+		// 没有任何收尾信号的中途截断见
+		// TestForwardResponses_ChatFallbackKeepsErrorWhenUpstreamTruncatesMidGeneration。
+		if readError {
+			wire += "data: " + encode(map[string]any{"choices": []any{map[string]any{
+				"index": 0, "delta": map[string]any{}, "finish_reason": "stop",
+			}}}) + "\n\n"
+		}
 		if invalidTool {
 			payload["choices"] = []any{map[string]any{"index": 0, "delta": map[string]any{
 				"tool_calls": []any{map[string]any{"index": 0, "id": "call_bad", "type": "function",
@@ -116,7 +125,11 @@ func TestChatFallbackResponseObservationReachesUsage(t *testing.T) {
 					account = forceChatResponsesFallbackAccount()
 					result, err = svc.Forward(context.Background(), c, account, body)
 				}
-				if tt.readError || tt.invalidTool {
+				if tt.readError && endpoint == "responses" {
+					// Responses→CC 回退路径：上游已发 finish_reason 后再断流，属于
+					// "上游已完成、只是读不到尾包"，必须结算而不是丢账。
+					require.NoError(t, err)
+				} else if tt.readError || tt.invalidTool {
 					require.Error(t, err)
 				} else {
 					require.NoError(t, err)

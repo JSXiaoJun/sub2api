@@ -262,7 +262,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	})
 
 	if scan.Err != nil {
-		return &OpenAIForwardResult{
+		result := &OpenAIForwardResult{
 			RequestID:                     requestID,
 			UpstreamHeaders:               resp.Header,
 			Usage:                         scan.Usage,
@@ -277,7 +277,34 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			Stream:                        true,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  scan.FirstTokenMs,
-		}, fmt.Errorf("stream usage incomplete: %w", scan.Err)
+		}
+		// 上游已给出收尾信号（finish_reason / [DONE] 或任何 usage）时，生成其实已经
+		// 完成并被上游计费：剩余的错误只可能来自"读不到尾包"这一类链路问题。
+		// 此时继续按正常收尾写出终止事件并结算已观察的 usage，避免整条请求漏账：
+		//   - 客户端已断开 + 上游收尾 → 跳过下游写出，直接结算；
+		//   - 客户端在线 + 上游收尾但缺 [DONE]/usage → 补齐终止事件，照常结算。
+		// 只有"生成尚未收尾"（没有任何收尾信号）才保持 usage-incomplete 错误。
+		upstreamFinished := scan.SawFinishReason || scan.SawDone || !scan.Usage.IsZero()
+		switch {
+		case !upstreamFinished:
+			return result, fmt.Errorf("stream usage incomplete: %w", scan.Err)
+		case clientDisconnected:
+			logger.L().Info("openai responses chat fallback: billing partial stream after client disconnect",
+				zap.String("request_id", requestID),
+				zap.Error(scan.Err),
+				zap.Bool("saw_finish_reason", scan.SawFinishReason),
+				zap.Int("usage_input_tokens", scan.Usage.InputTokens),
+				zap.Int("usage_output_tokens", scan.Usage.OutputTokens),
+			)
+			return result, nil
+		default:
+			logger.L().Warn("openai responses chat fallback: upstream stream ended after terminal chunk without [DONE]",
+				zap.String("request_id", requestID),
+				zap.Error(scan.Err),
+				zap.Bool("saw_finish_reason", scan.SawFinishReason),
+				zap.Bool("saw_done", scan.SawDone),
+			)
+		}
 	}
 	if err := state.ValidateToolCallArguments(); err != nil {
 		return &OpenAIForwardResult{
