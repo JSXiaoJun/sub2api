@@ -59,13 +59,15 @@ func runResponsesChatFallbackStreamScan(
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 
+	// 创建一个"已断开"的客户端：ctx 取消，且 W 写失败，模拟 new-api 在流尾前
+	// 断开连接（超时、重试、用户取消）。
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body)).WithContext(ctx)
 	c.Request.Header.Set("Content-Type", "application/json")
 
 	if clientGone {
-		// 客户端断开：请求上下文被取消，上游连接的读取也随之失败。
+		c.Writer = &failWriteResponseWriter{ResponseWriter: c.Writer}
 		cancel()
 	}
 
