@@ -1,9 +1,13 @@
 name: Deploy scripts
 
-# 只校验 deploy/ 下的脚本。刻意与主 CI 拆开：这一组需要 macOS arm64 runner
-# （apple container 只支持 Apple Silicon，apple-container.sh 里用的是 BSD stat），
-# 而 macOS arm64 经常排队拿不到 runner（"The job was not acquired by Runner of
-# type hosted"），不应该因此让整个主 CI 变红。
+# 校验 deploy/ 下的部署脚本，刻意与主 CI 拆开（这些检查与后端/前端代码无关）。
+#
+# 拆成两个 job 的原因：只有 apple-container 相关脚本需要 macOS arm64 runner
+# （apple container 只支持 Apple Silicon，脚本里用的是 BSD `stat -f '%Lp'`），
+# 而 macOS 托管 runner 经常长时间排队拿不到机器：
+#   "The job was not acquired by Runner of type hosted even after multiple attempts"
+# 以前两者混在一个 job 里，macOS runner 一排队，全部检查都跟着红、而且一条都没跑。
+# 现在把 macOS 独占的那部分单独拎出来，Linux 上能跑的检查用 ubuntu-latest 稳定跑完。
 on:
   push:
     paths:
@@ -19,18 +23,29 @@ permissions:
   contents: read
 
 jobs:
+  # 不依赖 macOS 的检查：蓝绿静态/行为测试、compose 约定、Caddyfile 缓存策略。
   scripts:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - name: Check deployment scripts
         run: |
+          # apple-container.sh 只在 macOS 上跑，这里仍然做语法检查，成本为零。
           /bin/bash -n deploy/apple-container.sh
           /bin/bash -n deploy/update-sub2api.sh
-          /bin/bash deploy/tests/apple-container-test.sh
           /bin/sh deploy/tests/bluegreen-static-test.sh
           /bin/bash deploy/tests/bluegreen-behavior-test.sh
           /bin/sh deploy/tests/docker-compose-security-test.sh
           /bin/sh deploy/tests/docker-compose-gateway-env-test.sh
           /bin/sh deploy/tests/docker-runtime-resources-test.sh
           /bin/sh deploy/test-caddyfile-cache.sh
+
+  # 真正需要 Apple Silicon 的部分：BSD stat 和 apple container。
+  # 单独成 job，排队拿不到 runner 时最多这颗红，不影响上面的检查结果。
+  apple-container:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check apple container scripts
+        run: |
+          /bin/bash deploy/tests/apple-container-test.sh
