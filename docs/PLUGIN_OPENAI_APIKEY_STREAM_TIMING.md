@@ -1,13 +1,13 @@
 # OpenAI API Key 出站插件（首个事件计时）：站点适配与维护
 
 本文记录把 AM1 的 `inventory.openai.stream-timing`（0.1.4-am1.1）API Key 适配包接入本仓库
-Sub2API 0.2.23 的改动、部署方式、验证结果、已知限制和回退步骤。
+Sub2API 0.2.28 的改动、部署方式、验证结果、已知限制和回退步骤。
 
 ## 1. 适用对象
 
 | 项目 | 值 |
 | --- | --- |
-| 宿主基线 | Sub2API `0.2.23`（`backend/cmd/server/VERSION`；由本地改造分支 + 上游 v0.2.23 合并而来） |
+| 宿主基线 | Sub2API `0.2.28`（`backend/cmd/server/VERSION`；由本地改造分支 + 上游 v0.2.28 合并而来） |
 | 宿主改造分支 | `main`（历史：`feat/bluegreen-deploy` 为 0.2.21 基线，`feat/plugin-apikey-0.2.20` 为 0.2.20 基线） |
 | 插件 ID / 版本 | `inventory.openai.stream-timing` / `0.1.4-am1.1`（派生 API Key-only 包） |
 | 能力 | `openai.apikey.outbound_transport.v1`，平台 `openai`，账号类型 `apikey` |
@@ -55,7 +55,7 @@ Sub2API 会把部分接口转换为 `/responses` 流式请求（Chat Completions
 
 ### 3.1 先决条件
 
-- 宿主必须是包含本分支改动的构建（未改动的 0.2.23 只支持 OAuth 能力，上传候选包会显示
+- 宿主必须是包含本分支改动的构建（未改动的 0.2.28 只支持 OAuth 能力，上传候选包会显示
   「不支持的出站能力」）。这一步需要重新构建并重启主应用。
 - 以 Docker 部署为例：数据卷 `sub2api_data` 挂载到 `/app/data`，配置为
   `/app/data/config.yaml`，插件目录默认 `/app/data/plugins`。
@@ -77,7 +77,7 @@ plugins:
 ### 3.3 上传
 
 1. 管理员登录 `/admin/plugins`，上传
-   `stream-timing-0.1.4-am1.1-apikey-0.2.23.s2plugin`（不是外层 ZIP）。0.2.22 及更早的包
+   `stream-timing-0.1.4-am1.1-apikey-0.2.28.s2plugin`（不是外层 ZIP）。0.2.26 及更早的包
    声明的是旧宿主范围，在新宿主上会显示「不兼容」，不要为了上传去改宿主版本串。
 2. 确认：签名「已验证」、兼容「当前版本已测试」、状态「已停用」、只有一条
    API Key 绑定且为关闭。
@@ -136,12 +136,14 @@ Content-Type: application/json
 
 命令与结果见交付目录 `verification/验证报告.md`。摘要：
 
-- 宿主 `go build ./...`、`go vet`、`go test ./internal/service` 通过（0.2.23 合并后复跑；
-  两个与本插件无关的既有失败：`TestOllamaProbeCallback_StaleLongDoesNotOverrideNewShort`
-  在上游原样代码上同样失败；Windows 未安装 POSIX `sh` 时
-  `internal/repository` 的 `TestPgDumper*` 无法启动 `pg_dump`。两者在合并前基线上一模一样）。
-- 0.2.23 合并后按更新后的清单重新签名出包，真实插件进程用例
-  （`go test ./internal/service -run TestAPIKeyPlugin`）13/13 通过；插件二进制与 UI 字节未变。
+- 宿主 `go build ./...`、`go vet`、`go test ./...` 通过（0.2.28 合并后复跑；`go test ./...`
+  的唯一失败是 `internal/repository` 的 `TestPgDumper*`，原因见下面第 1 条）。
+- 0.2.28 合并后按更新后的清单**重新交叉编译并签名出包**，真实插件进程用例
+  （`go test ./internal/service -run TestAPIKeyPlugin`）13/13 通过；UI 字节未变。
+  注意：0.2.26 包沿用旧的预编译二进制，0.2.28 包是从 `source/` 用 go1.27 重编的，
+  两者 `runtimes/*` 的 SHA256 不同，属于预期差异。
+- 唯一与插件无关的既有失败：Windows 未安装 POSIX `sh` 时 `internal/repository` 的
+  `TestPgDumper*` 无法启动 `pg_dump`（`exec: "sh": executable file not found in %PATH%`）。
 - 新增测试覆盖：路由边界、私有标记不可伪造、公网 IP 限制、真实进程流、`mode=off`
   逐字节透传、非流式、错误、取消、重试、数据库不可读时范围不变，以及账号分组范围的
   规范化、旧数据默认全部分组、账号命中/跳过与在线更新。
@@ -184,20 +186,19 @@ Content-Type: application/json
 
 ## 8. 维护：重新出包
 
-`source/` 是原插件源码（未改动）。派生包只改清单、重新签名，运行二进制沿用原签名包内文件
-（SHA256 与原件一致），因此不需要重编译插件：
+`source/` 是原插件源码。派生包只改清单、重新签名。从 0.2.28 起改为**从源码重新交叉编译**
+两个运行时（不再复用旧包内二进制），打包脚本会把「linux 必须是 ELF、windows 必须是 PE」
+作为硬性校验：
 
 ```sh
-# 1) 从原包解出 runtimes/* 到 build/ 与 ui/，复制 manifest.source.json
-# 2) 清单只保留 API Key 能力，并声明真实验证过的宿主版本
-cd <plugin-dir>/source
-go run ./cmd/packager -root <plugin-dir>/pkgroot \
-  -key <plugin-dir>/.keys/stream-timing.publisher.private \
-  -key-id sub2api-apikey-stream-timing-20261104 \
-  -out dist/stream-timing-0.1.4-am1.1-apikey-<host>.s2plugin
-# 3) 只读校验（packager 自带；打完包也会自动跑一遍）
-go run ./cmd/packager -root <plugin-dir>/pkgroot \
-  -verify -out dist/stream-timing-0.1.4-am1.1-apikey-<host>.s2plugin
+# 0) 重编译（工作目录 <plugin-dir>/source，入口 ../pkgroot-fixed/runtimes/）
+GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o ../pkgroot-fixed/runtimes/linux-amd64/stream-timing     ./cmd/stream-timing
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../pkgroot-fixed/runtimes/windows-amd64/stream-timing.exe ./cmd/stream-timing
+
+# 1) 清单只保留 API Key 能力，并声明真实验证过的宿主版本
+# 2) 打包 + 签名 + 自校验（替代旧 packager 的 -verify 流程）
+cd <plugin-dir>
+python build_package.py --host-version 0.2.28
 ```
 
 - `-out` 相对 `-root` 解析（packager 会先 `chdir` 到包根），所以写 `dist/<name>.s2plugin`；
@@ -213,20 +214,21 @@ go run ./cmd/packager -root <plugin-dir>/pkgroot \
 - 不要为通过兼容检查而伪造 `VERSION`、关闭签名校验或跳过登录/二次验证。
 - 构建版本串由 `backend/scripts/resolve-version.sh` 决定：`VERSION` 构建参数 > 精确
   git tag（`v*` 或数字开头）> `cmd/server/VERSION`。**不要给分支打
-  `0.2.23-apikey-plugin` 这类后缀 tag**——它会被当成预发布版本串，`>=0.2.23` 判定失败，
-  插件页显示不兼容；确实要用镜像 tag 区分分支时，构建时显式传 `VERSION=0.2.23`。
+  `0.2.28-apikey-plugin` 这类后缀 tag**——它会被当成预发布版本串，`>=0.2.28` 判定失败，
+  插件页显示不兼容；确实要用镜像 tag 区分分支时，构建时显式传 `VERSION=0.2.28`。
 
-### 8.1 0.2.23 出包记录
+### 8.1 0.2.28 出包记录
 
 | 项 | 值 |
 | --- | --- |
-| 宿主 | 0.2.23（`backend/cmd/server/VERSION`；上游 v0.2.23 + 本地插件/蓝绿改动，合并无冲突） |
-| 插件包 | `stream-timing-0.1.4-am1.1-apikey-0.2.23.s2plugin` |
-| 包 SHA256 | `6f131969540ee1e60632d313183a21a9ecb23b38974f4b361c0e3d9819845ef9` |
-| 清单范围 | `>=0.2.23 <0.2.24`，`tested_sub2api_versions: ["0.2.23"]` |
-| 变更 | 只改清单与签名；`runtimes/*`、`ui/*` 与 0.2.22 包逐字节一致 |
+| 宿主 | 0.2.28（`backend/cmd/server/VERSION`；上游 v0.2.28 + 本地插件/蓝绿改动，合并无冲突） |
+| 插件包 | `stream-timing-0.1.4-am1.1-apikey-0.2.28.s2plugin` |
+| 包 SHA256 | `5d4ad1f52e4026a41709c4da2940d051c4fe190f6ad7ca62a1847e499037432e` |
+| 清单范围 | `>=0.2.28 <0.2.29`，`tested_sub2api_versions: ["0.2.28"]` |
+| 变更 | 清单改宿主范围并重新签名；`runtimes/*` 用 go1.27 从源码重编（linux ELF 21,480,947 B / windows PE 21,879,296 B）；`ui/*` 与 0.2.26 包逐字节一致 |
 
-历史包（仅对应各自宿主版本）：0.2.22 为 `cd625569…a7a4c`，0.2.21 为 `67422e32…39725`，
+历史包（仅对应各自宿主版本）：0.2.26 为 `dac1218d…78ca1`（修复版，linux 为真 ELF），
+0.2.23 为 `6f131969…45ef9`，0.2.22 为 `cd625569…a7a4c`，0.2.21 为 `67422e32…39725`，
 0.2.20 为 `1560b94c…03281`，0.2.19 为 `cfd31361…b683`。
 
 ## 9. 相关测试
