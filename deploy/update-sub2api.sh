@@ -14,6 +14,7 @@
 #   DEFAULT_TAG=0.2.28-apikey-plugin   读不到仓库版本时的兜底 tag
 #   STOP_OLD=600                       切流后多久停旧槽位（秒）
 #   SKIP_RESTORE_CHECK=1               跳过还原校验（只做 dump 完整性检查，快）
+#   DUMP_EXCLUDE_TABLES=usage_logs,... 不 dump 数据的大表（逗号分隔，结构仍保留）
 #   BG_DIR=/opt/sub2api/deploy/bluegreen
 #   VERSION_URL=https://raw.githubusercontent.com/JSXiaoJun/sub2api/main/backend/cmd/server/VERSION
 # =============================================================================
@@ -27,6 +28,9 @@ VERSION_URL=${VERSION_URL:-https://raw.githubusercontent.com/JSXiaoJun/sub2api/m
 PG=${PG:-sub2api-postgres}
 STOP_OLD=${STOP_OLD:-600}
 SKIP_RESTORE_CHECK=${SKIP_RESTORE_CHECK:-0}
+# 不 dump 的表（逗号分隔，仅限日志/审计类可再生的表）。留空则全库 dump。
+# 这些表在 pg_dump 里仍会建表结构，只是不备份数据，回滚后是空表。
+DUMP_EXCLUDE_TABLES=${DUMP_EXCLUDE_TABLES:-}
 
 TS=$(date +%F-%H%M%S)
 BACKUP_DIR=${BACKUP_DIR:-/root/backup/sub2api-$TS}
@@ -169,13 +173,46 @@ fi
 # ---------------------------------------------------------------------------
 say "[2/6] 备份 -> $BACKUP_DIR"
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
+
+# 数据库：默认全库 dump；可用 DUMP_EXCLUDE_TABLES 跳过日志类大表的数据（结构保留）。
 info "dump 数据库（-Fc，压缩）..."
-docker exec "$PG" pg_dump -U "$DB_USER" -d "$DB_NAME" -Fc -f "/tmp/$DUMP_NAME"
+DUMP_ARGS=(-U "$DB_USER" -d "$DB_NAME" -Fc -f "/tmp/$DUMP_NAME")
+if [ -n "$DUMP_EXCLUDE_TABLES" ]; then
+  IFS=',' read -r -a EXCL <<<"$DUMP_EXCLUDE_TABLES"
+  for t in "${EXCL[@]}"; do
+    t=$(printf '%s' "$t" | tr -d ' \t')
+    [ -n "$t" ] || continue
+    DUMP_ARGS+=("--exclude-table-data=$t")
+    info "  - 跳过数据（保留结构）: $t"
+  done
+fi
+docker exec "$PG" pg_dump "${DUMP_ARGS[@]}"
 docker cp "$PG:/tmp/$DUMP_NAME" "$BACKUP_DIR/$DUMP_NAME"
 cp -a "$DEPLOY_DIR/.env" "$BACKUP_DIR/.env" 2>/dev/null || true
 cp -a "$DEPLOY_DIR/docker-compose.local.yml" "$BACKUP_DIR/" 2>/dev/null || true
-info "打包 data 目录（config.yaml / 插件 / pricing）..."
-tar czf "$BACKUP_DIR/data.tar.gz" -C "$DEPLOY_DIR" data
+info "打包 data 目录（config.yaml / 插件 / pricing / 密钥）..."
+# 只备份可再生的运行时产物之外的东西：
+#   data/runtime/     蓝绿槽位的 logs、pricing、plugins 镜像副本 —— 可重建，且日志正在写入
+#                     （tar 读活跃日志会报 file changed as we read it 并返回 1，中断整个更新）
+#   *.log / logs/     运行日志
+# 用 --warning=no-file-changed 兜住仍在写入的少量文件，避免误判失败。
+tar czf "$BACKUP_DIR/data.tar.gz" \
+  --warning=no-file-changed \
+  --exclude='data/runtime/*/logs' \
+  --exclude='data/runtime/*/plugins' \
+  --exclude='data/logs' \
+  --exclude='*.log' \
+  -C "$DEPLOY_DIR" data; TAR_RC=$?
+if [ "$TAR_RC" -eq 1 ]; then
+  info "（tar 返回 1：有文件在读取时变化，档案仍完整）"
+elif [ "$TAR_RC" -ne 0 ]; then
+  die "打包 data 目录失败（tar 退出码 $TAR_RC）"
+fi
+
+# 插件目录单独确认：这是 MUST-BACKUP 的内容，若被排除规则误伤则告警。
+if ! tar tzf "$BACKUP_DIR/data.tar.gz" | grep -qE '^data/(plugins|config\.yaml)' ; then
+  info "⚠ 备份包里没看到 data/plugins 或 data/config.yaml，请人工确认插件与配置位置"
+fi
 "$BG_DIR/bluegreen.sh" status > "$BACKUP_DIR/status-before.txt" 2>&1 || true
 docker ps --format '{{.Names}}\t{{.Image}}' > "$BACKUP_DIR/containers-before.txt" 2>&1 || true
 ls -lh "$BACKUP_DIR" | sed 's/^/  /'
