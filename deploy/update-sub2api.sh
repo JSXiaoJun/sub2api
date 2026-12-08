@@ -15,6 +15,7 @@
 #   STOP_OLD=600                       切流后多久停旧槽位（秒）
 #   SKIP_RESTORE_CHECK=1               跳过还原校验（只做 dump 完整性检查，快）
 #   DUMP_EXCLUDE_TABLES=usage_logs,... 不 dump 数据的大表（逗号分隔，结构仍保留）
+#   RELAY_MODE=1                       纯中转模式：自动排除全部日志/计费/监控大表的数据
 #   BG_DIR=/opt/sub2api/deploy/bluegreen
 #   VERSION_URL=https://raw.githubusercontent.com/JSXiaoJun/sub2api/main/backend/cmd/server/VERSION
 # =============================================================================
@@ -31,6 +32,23 @@ SKIP_RESTORE_CHECK=${SKIP_RESTORE_CHECK:-0}
 # 不 dump 的表（逗号分隔，仅限日志/审计类可再生的表）。留空则全库 dump。
 # 这些表在 pg_dump 里仍会建表结构，只是不备份数据，回滚后是空表。
 DUMP_EXCLUDE_TABLES=${DUMP_EXCLUDE_TABLES:-}
+
+# 纯中转模式：本实例只把上游转给 new-api，不做计费统计、不看日志。
+# 这些表合计可达几十 GB，而回滚真正依赖的是 users/accounts/groups/api_keys/
+# user_subscriptions 这几张业务表（还原校验也正是只校验它们）。
+# 表结构仍然完整 dump，仅跳过数据；回滚后这些表为空，不影响转发。
+RELAY_MODE=${RELAY_MODE:-0}
+if [ "$RELAY_MODE" = "1" ]; then
+  RELAY_EXCLUDE="usage_logs,ops_system_logs,ops_error_logs,usage_billing_dedup,usage_billing_dedup_archive"
+  RELAY_EXCLUDE="$RELAY_EXCLUDE,channel_monitor_v2_latency_histograms_1m,channel_monitor_v2_latency_histograms_rollup"
+  RELAY_EXCLUDE="$RELAY_EXCLUDE,channel_monitor_v2_metrics_1m,channel_monitor_v2_metrics_rollup"
+  RELAY_EXCLUDE="$RELAY_EXCLUDE,channel_monitor_v2_user_metrics_1m,channel_monitor_v2_user_metrics_rollup"
+  if [ -n "$DUMP_EXCLUDE_TABLES" ]; then
+    DUMP_EXCLUDE_TABLES="$DUMP_EXCLUDE_TABLES,$RELAY_EXCLUDE"
+  else
+    DUMP_EXCLUDE_TABLES="$RELAY_EXCLUDE"
+  fi
+fi
 
 TS=$(date +%F-%H%M%S)
 BACKUP_DIR=${BACKUP_DIR:-/root/backup/sub2api-$TS}
@@ -174,14 +192,34 @@ fi
 say "[2/6] 备份 -> $BACKUP_DIR"
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
 
-# 数据库：默认全库 dump；可用 DUMP_EXCLUDE_TABLES 跳过日志类大表的数据（结构保留）。
+# 数据库：默认全库 dump；RELAY_MODE=1 或 DUMP_EXCLUDE_TABLES 可跳过日志类大表的数据（结构保留）。
+classify_table_names() {
+  local t
+  for t in "$@"; do
+    if docker exec "$PG" psql -U "$DB_USER" -d "$DB_NAME" -tAc \
+         "select to_regclass('public.' || quote_ident('$t')) is not null" 2>/dev/null | grep -qx t; then
+      printf '%s ' "$t"
+    else
+      info "  - 表 $t 不存在，跳过该排除项"
+    fi
+  done
+}
+
+if [ "$RELAY_MODE" = "1" ]; then
+  info "纯中转模式（RELAY_MODE=1）：跳过日志/计费/监控表的数据，业务表完整备份"
+fi
 info "dump 数据库（-Fc，压缩）..."
 DUMP_ARGS=(-U "$DB_USER" -d "$DB_NAME" -Fc -f "/tmp/$DUMP_NAME")
 if [ -n "$DUMP_EXCLUDE_TABLES" ]; then
   IFS=',' read -r -a EXCL <<<"$DUMP_EXCLUDE_TABLES"
+  EXCL_CLEAN=()
   for t in "${EXCL[@]}"; do
     t=$(printf '%s' "$t" | tr -d ' \t')
     [ -n "$t" ] || continue
+    EXCL_CLEAN+=("$t")
+  done
+  EXISTING=$(classify_table_names "${EXCL_CLEAN[@]}")
+  for t in $EXISTING; do
     DUMP_ARGS+=("--exclude-table-data=$t")
     info "  - 跳过数据（保留结构）: $t"
   done
