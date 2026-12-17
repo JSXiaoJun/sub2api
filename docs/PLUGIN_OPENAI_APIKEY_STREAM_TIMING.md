@@ -77,7 +77,7 @@ plugins:
 ### 3.3 上传
 
 1. 管理员登录 `/admin/plugins`，上传
-   `stream-timing-0.1.4-am1.1-apikey-0.2.28.s2plugin`（不是外层 ZIP）。0.2.26 及更早的包
+   `stream-timing-0.1.4-am1.1-apikey-0.2.30.s2plugin`（不是外层 ZIP）。0.2.29 及更早的包
    声明的是旧宿主范围，在新宿主上会显示「不兼容」，不要为了上传去改宿主版本串。
 2. 确认：签名「已验证」、兼容「当前版本已测试」、状态「已停用」、只有一条
    API Key 绑定且为关闭。
@@ -217,19 +217,21 @@ python build_package.py --host-version 0.2.28
   `0.2.28-apikey-plugin` 这类后缀 tag**——它会被当成预发布版本串，`>=0.2.28` 判定失败，
   插件页显示不兼容；确实要用镜像 tag 区分分支时，构建时显式传 `VERSION=0.2.28`。
 
-### 8.1 0.2.29 出包记录
+### 8.1 0.2.30 出包记录
 
 | 项 | 值 |
 | --- | --- |
-| 宿主 | 0.2.29（`backend/cmd/server/VERSION`；上游 v0.2.29 + 本地插件/蓝绿改动，合并无冲突） |
-| 插件包 | `stream-timing-0.1.4-am1.1-apikey-0.2.29.s2plugin` |
-| 包 SHA256 | `ecfd06270c61602b8cfc032d021c93f538b7cd86828e9eac64a34b254536aa6f` |
-| 清单范围 | `>=0.2.29 <0.2.30`，`tested_sub2api_versions: ["0.2.29"]` |
-| 变更 | 只改清单与签名；`runtimes/*`、`ui/*` 与 0.2.28 包逐字节一致（插件源码未变） |
+| 宿主 | 0.2.30（`backend/cmd/server/VERSION`；上游 v0.2.30 + 本地插件/蓝绿改动） |
+| 插件包 | `stream-timing-0.1.4-am1.1-apikey-0.2.30.s2plugin` |
+| 包 SHA256 | `1136271d98bc5ea727daae65137beb4626396f589c432b5d8c655f94c1f216f2` |
+| 清单范围 | `>=0.2.30 <0.2.31`，`tested_sub2api_versions: ["0.2.30"]` |
+| 变更 | 只改清单与签名；`runtimes/*`、`ui/*` 与 0.2.29 包逐字节一致（插件源码未变） |
+| 合并冲突 | `openai_gateway_cc_pipeline.go` 的 `ccStreamScanState`：保留本地 `SawFinishReason` 字段 + 上游 `errAnthropicNativeStreamIdle` 注释 |
 
-历史包（仅对应各自宿主版本）：0.2.28 为 `5d4ad1f5…7432e`，0.2.26 为 `dac1218d…78ca1`
-（修复版，linux 为真 ELF），0.2.23 为 `6f131969…45ef9`，0.2.22 为 `cd625569…a7a4c`，
-0.2.21 为 `67422e32…39725`，0.2.20 为 `1560b94c…03281`，0.2.19 为 `cfd31361…b683`。
+历史包（仅对应各自宿主版本）：0.2.29 为 `ecfd0627…36aa6f`，0.2.28 为 `5d4ad1f5…7432e`，
+0.2.26 为 `dac1218d…78ca1`（修复版，linux 为真 ELF），0.2.23 为 `6f131969…45ef9`，
+0.2.22 为 `cd625569…a7a4c`，0.2.21 为 `67422e32…39725`，0.2.20 为 `1560b94c…03281`，
+0.2.19 为 `cfd31361…b683`。
 
 ## 9. 相关测试
 
