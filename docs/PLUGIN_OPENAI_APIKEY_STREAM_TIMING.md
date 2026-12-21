@@ -1,13 +1,13 @@
 # OpenAI API Key 出站插件（首个事件计时）：站点适配与维护
 
 本文记录把 AM1 的 `inventory.openai.stream-timing`（0.1.4-am1.1）API Key 适配包接入本仓库
-Sub2API 0.2.28 的改动、部署方式、验证结果、已知限制和回退步骤。
+Sub2API 0.2.31 的改动、部署方式、验证结果、已知限制和回退步骤。
 
 ## 1. 适用对象
 
 | 项目 | 值 |
 | --- | --- |
-| 宿主基线 | Sub2API `0.2.28`（`backend/cmd/server/VERSION`；由本地改造分支 + 上游 v0.2.28 合并而来） |
+| 宿主基线 | Sub2API `0.2.31`（`backend/cmd/server/VERSION`；由本地改造分支 + 上游 v0.2.31 合并而来） |
 | 宿主改造分支 | `main`（历史：`feat/bluegreen-deploy` 为 0.2.21 基线，`feat/plugin-apikey-0.2.20` 为 0.2.20 基线） |
 | 插件 ID / 版本 | `inventory.openai.stream-timing` / `0.1.4-am1.1`（派生 API Key-only 包） |
 | 能力 | `openai.apikey.outbound_transport.v1`，平台 `openai`，账号类型 `apikey` |
@@ -55,7 +55,7 @@ Sub2API 会把部分接口转换为 `/responses` 流式请求（Chat Completions
 
 ### 3.1 先决条件
 
-- 宿主必须是包含本分支改动的构建（未改动的 0.2.28 只支持 OAuth 能力，上传候选包会显示
+- 宿主必须是包含本分支改动的构建（未改动的 0.2.31 只支持 OAuth 能力，上传候选包会显示
   「不支持的出站能力」）。这一步需要重新构建并重启主应用。
 - 以 Docker 部署为例：数据卷 `sub2api_data` 挂载到 `/app/data`，配置为
   `/app/data/config.yaml`，插件目录默认 `/app/data/plugins`。
@@ -77,7 +77,7 @@ plugins:
 ### 3.3 上传
 
 1. 管理员登录 `/admin/plugins`，上传
-   `stream-timing-0.1.4-am1.1-apikey-0.2.30.s2plugin`（不是外层 ZIP）。0.2.29 及更早的包
+   `stream-timing-0.1.4-am1.1-apikey-0.2.31.s2plugin`（不是外层 ZIP）。0.2.30 及更早的包
    声明的是旧宿主范围，在新宿主上会显示「不兼容」，不要为了上传去改宿主版本串。
 2. 确认：签名「已验证」、兼容「当前版本已测试」、状态「已停用」、只有一条
    API Key 绑定且为关闭。
@@ -136,12 +136,11 @@ Content-Type: application/json
 
 命令与结果见交付目录 `verification/验证报告.md`。摘要：
 
-- 宿主 `go build ./...`、`go vet`、`go test ./...` 通过（0.2.28 合并后复跑；`go test ./...`
+- 宿主 `go build ./...`、`go vet`、`go test ./...` 通过（0.2.31 合并后复跑；`go test ./...`
   的唯一失败是 `internal/repository` 的 `TestPgDumper*`，原因见下面第 1 条）。
-- 0.2.28 合并后按更新后的清单**重新交叉编译并签名出包**，真实插件进程用例
-  （`go test ./internal/service -run TestAPIKeyPlugin`）13/13 通过；UI 字节未变。
-  注意：0.2.26 包沿用旧的预编译二进制，0.2.28 包是从 `source/` 用 go1.27 重编的，
-  两者 `runtimes/*` 的 SHA256 不同，属于预期差异。
+- 0.2.31 合并后按更新后的清单**重新交叉编译并签名出包**，真实插件进程用例
+  （`go test ./internal/service -run TestAPIKeyPlugin`）13/13 通过；`runtimes/*` 与 `ui/*`
+  与 0.2.30 包逐字节一致（插件源码未变）。
 - 唯一与插件无关的既有失败：Windows 未安装 POSIX `sh` 时 `internal/repository` 的
   `TestPgDumper*` 无法启动 `pg_dump`（`exec: "sh": executable file not found in %PATH%`）。
 - 新增测试覆盖：路由边界、私有标记不可伪造、公网 IP 限制、真实进程流、`mode=off`
@@ -198,7 +197,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o ../pkgroot-fixed/runtimes/wi
 # 1) 清单只保留 API Key 能力，并声明真实验证过的宿主版本
 # 2) 打包 + 签名 + 自校验（替代旧 packager 的 -verify 流程）
 cd <plugin-dir>
-python build_package.py --host-version 0.2.28
+python build_package.py --host-version 0.2.31
 ```
 
 - `-out` 相对 `-root` 解析（packager 会先 `chdir` 到包根），所以写 `dist/<name>.s2plugin`；
@@ -214,24 +213,24 @@ python build_package.py --host-version 0.2.28
 - 不要为通过兼容检查而伪造 `VERSION`、关闭签名校验或跳过登录/二次验证。
 - 构建版本串由 `backend/scripts/resolve-version.sh` 决定：`VERSION` 构建参数 > 精确
   git tag（`v*` 或数字开头）> `cmd/server/VERSION`。**不要给分支打
-  `0.2.28-apikey-plugin` 这类后缀 tag**——它会被当成预发布版本串，`>=0.2.28` 判定失败，
-  插件页显示不兼容；确实要用镜像 tag 区分分支时，构建时显式传 `VERSION=0.2.28`。
+  `0.2.31-apikey-plugin` 这类后缀 tag**——它会被当成预发布版本串，`>=0.2.31` 判定失败，
+  插件页显示不兼容；确实要用镜像 tag 区分分支时，构建时显式传 `VERSION=0.2.31`。
 
-### 8.1 0.2.30 出包记录
+### 8.1 0.2.31 出包记录
 
 | 项 | 值 |
 | --- | --- |
-| 宿主 | 0.2.30（`backend/cmd/server/VERSION`；上游 v0.2.30 + 本地插件/蓝绿改动） |
-| 插件包 | `stream-timing-0.1.4-am1.1-apikey-0.2.30.s2plugin` |
-| 包 SHA256 | `1136271d98bc5ea727daae65137beb4626396f589c432b5d8c655f94c1f216f2` |
-| 清单范围 | `>=0.2.30 <0.2.31`，`tested_sub2api_versions: ["0.2.30"]` |
-| 变更 | 只改清单与签名；`runtimes/*`、`ui/*` 与 0.2.29 包逐字节一致（插件源码未变） |
-| 合并冲突 | `openai_gateway_cc_pipeline.go` 的 `ccStreamScanState`：保留本地 `SawFinishReason` 字段 + 上游 `errAnthropicNativeStreamIdle` 注释 |
+| 宿主 | 0.2.31（`backend/cmd/server/VERSION`；上游 v0.2.31 + 本地插件/蓝绿改动） |
+| 插件包 | `stream-timing-0.1.4-am1.1-apikey-0.2.31.s2plugin` |
+| 包 SHA256 | `46938c4b468d2511642548e9db509be1e999433715d9fc46fc0503e872f2efd0` |
+| 清单范围 | `>=0.2.31 <0.2.32`，`tested_sub2api_versions: ["0.2.31"]` |
+| 变更 | 只改清单与签名；`runtimes/*`、`ui/*` 与 0.2.30 包逐字节一致（插件源码未变） |
+| 合并冲突 | `cmd/server/wire.go`、`cmd/server/wire_gen.go`、`internal/service/wire.go`：采纳上游进程级蓝绿生命周期（`provideAppLifecycle` / `provideCleanupFromLifecycle`），保留本地 `ConcurrencyService` 参数与 `Stop(ctx)` 清理步骤（放在 `requestSupportSteps`，排空后才停止心跳/注销进程槽位），并重新 `go generate ./cmd/server` 生成 wire |
 
-历史包（仅对应各自宿主版本）：0.2.29 为 `ecfd0627…36aa6f`，0.2.28 为 `5d4ad1f5…7432e`，
-0.2.26 为 `dac1218d…78ca1`（修复版，linux 为真 ELF），0.2.23 为 `6f131969…45ef9`，
-0.2.22 为 `cd625569…a7a4c`，0.2.21 为 `67422e32…39725`，0.2.20 为 `1560b94c…03281`，
-0.2.19 为 `cfd31361…b683`。
+历史包（仅对应各自宿主版本）：0.2.30 为 `1136271d…f216f2`，0.2.29 为 `ecfd0627…36aa6f`，
+0.2.28 为 `5d4ad1f5…7432e`，0.2.26 为 `dac1218d…78ca1`（修复版，linux 为真 ELF），
+0.2.23 为 `6f131969…45ef9`，0.2.22 为 `cd625569…a7a4c`，0.2.21 为 `67422e32…39725`，
+0.2.20 为 `1560b94c…03281`，0.2.19 为 `cfd31361…b683`。
 
 ## 9. 相关测试
 
