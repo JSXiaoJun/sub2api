@@ -38,15 +38,6 @@ func chatObservationResponse(t *testing.T, stream bool, model string, conflict, 
 		payload["choices"] = []any{map[string]any{
 			"index": 0, "delta": map[string]string{"role": "assistant", "content": "observed response"}, "finish_reason": nil,
 		}}
-		// 断流场景额外补一个 finish_reason 收尾包：客户端已经拿到完整回答再看
-		// 到上游收尾，属于"上游已完成、只是读不到尾包"，必须结算 usage。
-		// 没有任何收尾信号的中途截断见
-		// TestForwardResponses_ChatFallbackKeepsErrorWhenUpstreamTruncatesMidGeneration。
-		if readError {
-			wire += "data: " + encode(map[string]any{"choices": []any{map[string]any{
-				"index": 0, "delta": map[string]any{}, "finish_reason": "stop",
-			}}}) + "\n\n"
-		}
 		if invalidTool {
 			payload["choices"] = []any{map[string]any{"index": 0, "delta": map[string]any{
 				"tool_calls": []any{map[string]any{"index": 0, "id": "call_bad", "type": "function",
@@ -57,6 +48,15 @@ func chatObservationResponse(t *testing.T, stream bool, model string, conflict, 
 		if conflict {
 			payload["model"] = "conflicting-model"
 			wire += "data: " + encode(payload) + "\n\n"
+		}
+		if readError {
+			// 断流场景额外补一个 finish_reason 收尾包：客户端已经拿到完整回答再看
+			// 到上游收尾，属于"上游已完成、只是读不到尾包"，必须结算 usage。
+			// 没有任何收尾信号的中途截断见
+			// TestForwardResponses_ChatFallbackKeepsErrorWhenUpstreamTruncatesMidGeneration。
+			wire += "data: " + encode(map[string]any{"choices": []any{map[string]any{
+				"index": 0, "delta": map[string]any{}, "finish_reason": "stop",
+			}}}) + "\n\n"
 		}
 		if !readError {
 			wire += "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":10,\"total_tokens\":30}}\n\n" +

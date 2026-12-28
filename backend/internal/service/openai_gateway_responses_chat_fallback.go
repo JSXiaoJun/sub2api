@@ -314,13 +314,15 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			FirstTokenMs:                  scan.FirstTokenMs,
 			ImageCountUnmeasured:          true,
 		}
-		// 上游已给出收尾信号（finish_reason / [DONE] 或任何 usage）时，生成其实已经
+		// 上游已给出收尾信号（finish_reason / [DONE]）时，生成其实已经
 		// 完成并被上游计费：剩余的错误只可能来自"读不到尾包"这一类链路问题。
 		// 此时继续按正常收尾写出终止事件并结算已观察的 usage，避免整条请求漏账：
 		//   - 客户端已断开 + 上游收尾 → 跳过下游写出，直接结算；
 		//   - 客户端在线 + 上游收尾但缺 [DONE]/usage → 补齐终止事件，照常结算。
 		// 只有"生成尚未收尾"（没有任何收尾信号）才保持 usage-incomplete 错误。
-		upstreamFinished := scan.SawFinishReason || scan.SawDone || !scan.Usage.IsZero()
+		// 注意：仅有 usage 不算收尾——上游可能发过 usage 后挂住（流间隔超时），
+		// 那条路径仍必须按 usage-incomplete 失败（见 idle-timeout 测试）。
+		upstreamFinished := scan.SawFinishReason || scan.SawDone
 		switch {
 		case !upstreamFinished:
 			return result, fmt.Errorf("stream usage incomplete: %w", scan.Err)
